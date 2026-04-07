@@ -1,0 +1,331 @@
+#include "raylib.h"
+#include <vector>
+
+//----------------------------------------------------------------------------------
+// 상수 정의
+//----------------------------------------------------------------------------------
+constexpr int SQUARE_SIZE = 20;
+constexpr int GRID_HORIZONTAL_SIZE = 12;
+constexpr int GRID_VERTICAL_SIZE = 20;
+constexpr int LATERAL_SPEED = 10;
+constexpr int TURNING_SPEED = 12;
+constexpr int FAST_FALL_AWAIT_COUNTER = 30;
+constexpr int FADING_TIME = 33;
+
+enum class GridSquare { EMPTY, MOVING, FULL, BLOCK, FADING };
+
+//----------------------------------------------------------------------------------
+// Tetris 게임 클래스
+//----------------------------------------------------------------------------------
+class TetrisGame {
+private:
+    const int screenWidth = 800;
+    const int screenHeight = 450;
+
+    bool gameOver = false;
+    bool pause = false;
+
+    GridSquare grid[GRID_HORIZONTAL_SIZE][GRID_VERTICAL_SIZE];
+    GridSquare piece[4][4];
+    GridSquare incomingPiece[4][4];
+
+    int piecePositionX = 0;
+    int piecePositionY = 0;
+
+    Color fadingColor = GRAY;
+    bool beginPlay = true;
+    bool pieceActive = false;
+    bool detection = false;
+    bool lineToDelete = false;
+
+    int lines = 0;
+    int gravityMovementCounter = 0;
+    int lateralMovementCounter = 0;
+    int turnMovementCounter = 0;
+    int fastFallMovementCounter = 0;
+    int fadeLineCounter = 0;
+    int gravitySpeed = 30;
+
+public:
+    TetrisGame() {
+        InitWindow(screenWidth, screenHeight, "raylib [C++] - Tetris Classic");
+        SetTargetFPS(60);
+        InitGame();
+    }
+
+    ~TetrisGame() { CloseWindow(); }
+
+    void InitGame() {
+        lines = 0;
+        gameOver = false;
+        pause = false;
+        beginPlay = true;
+        pieceActive = false;
+        detection = false;
+        lineToDelete = false;
+        gravityMovementCounter = 0;
+        fadeLineCounter = 0;
+
+        for (int i = 0; i < GRID_HORIZONTAL_SIZE; i++) {
+            for (int j = 0; j < GRID_VERTICAL_SIZE; j++) {
+                if ((j == GRID_VERTICAL_SIZE - 1) || (i == 0) || (i == GRID_HORIZONTAL_SIZE - 1)) 
+                    grid[i][j] = GridSquare::BLOCK;
+                else 
+                    grid[i][j] = GridSquare::EMPTY;
+            }
+        }
+    }
+
+    void Update() {
+        if (!gameOver) {
+            if (IsKeyPressed(KEY_P)) pause = !pause;
+            if (!pause) {
+                if (!lineToDelete) {
+                    if (!pieceActive) {
+                        pieceActive = CreatePiece();
+                    } else {
+                        UpdatePieceMovement();
+                    }
+                    CheckGameOver();
+                } else {
+                    UpdateLineFade();
+                }
+            }
+        } else if (IsKeyPressed(KEY_ENTER)) {
+            InitGame();
+        }
+    }
+
+    void Draw() {
+        BeginDrawing();
+        ClearBackground(RAYWHITE);
+        if (!gameOver) {
+            DrawGrid();
+            DrawIncomingPiece();
+            if (pause) DrawText("GAME PAUSED", screenWidth/2 - 100, screenHeight/2 - 20, 40, GRAY);
+        } else {
+            DrawText("PRESS [ENTER] TO PLAY AGAIN", screenWidth/2 - 140, screenHeight/2 - 10, 20, MAROON);
+        }
+        EndDrawing();
+    }
+
+    bool ShouldClose() const { return WindowShouldClose(); }
+
+private:
+    void UpdatePieceMovement() {
+        fastFallMovementCounter++;
+        gravityMovementCounter++;
+        lateralMovementCounter++;
+        turnMovementCounter++;
+
+        if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_RIGHT)) lateralMovementCounter = LATERAL_SPEED;
+
+        // 아래 방향키: 소프트 드롭
+        if (IsKeyDown(KEY_DOWN) && (fastFallMovementCounter >= FAST_FALL_AWAIT_COUNTER)) {
+            gravityMovementCounter += gravitySpeed;
+        }
+
+        if (gravityMovementCounter >= gravitySpeed) {
+            CheckDetection();
+            ResolveFallingMovement();
+            CheckCompletion();
+            gravityMovementCounter = 0;
+        }
+
+        if (lateralMovementCounter >= LATERAL_SPEED) {
+            if (!ResolveLateralMovement()) lateralMovementCounter = 0;
+        }
+
+        // 회전 (위 방향키)
+        if (IsKeyPressed(KEY_UP)) {
+            ResolveTurnMovement();
+        }
+    }
+
+    bool ResolveTurnMovement() {
+        GridSquare nextPiece[4][4];
+        for (int i = 0; i < 4; i++) {
+            for (int j = 0; j < 4; j++) nextPiece[i][j] = piece[3 - j][i];
+        }
+
+        bool canRotate = true;
+        for (int i = 0; i < 4; i++) {
+            for (int j = 0; j < 4; j++) {
+                if (nextPiece[i][j] == GridSquare::MOVING) {
+                    int gx = piecePositionX + i;
+                    int gy = piecePositionY + j;
+                    if (gx < 1 || gx >= GRID_HORIZONTAL_SIZE - 1 || gy >= GRID_VERTICAL_SIZE - 1 || grid[gx][gy] == GridSquare::FULL) {
+                        canRotate = false; break;
+                    }
+                }
+            }
+        }
+
+        if (canRotate) {
+            for (int i = 0; i < GRID_HORIZONTAL_SIZE; i++) {
+                for (int j = 0; j < GRID_VERTICAL_SIZE; j++) if (grid[i][j] == GridSquare::MOVING) grid[i][j] = GridSquare::EMPTY;
+            }
+            for (int i = 0; i < 4; i++) {
+                for (int j = 0; j < 4; j++) {
+                    piece[i][j] = nextPiece[i][j];
+                    if (piece[i][j] == GridSquare::MOVING) grid[piecePositionX + i][piecePositionY + j] = GridSquare::MOVING;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    bool CreatePiece() {
+        piecePositionX = (GRID_HORIZONTAL_SIZE - 4) / 2;
+        piecePositionY = 0;
+        if (beginPlay) { GetRandomPiece(); beginPlay = false; }
+        for (int i = 0; i < 4; i++) {
+            for (int j = 0; j < 4; j++) piece[i][j] = incomingPiece[i][j];
+        }
+        GetRandomPiece();
+        for (int i = 0; i < 4; i++) {
+            for (int j = 0; j < 4; j++) {
+                if (piece[i][j] == GridSquare::MOVING) {
+                    if (grid[piecePositionX + i][piecePositionY + j] == GridSquare::FULL) gameOver = true;
+                    grid[piecePositionX + i][piecePositionY + j] = GridSquare::MOVING;
+                }
+            }
+        }
+        return true;
+    }
+
+    void GetRandomPiece() {
+        int r = GetRandomValue(0, 6);
+        for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) incomingPiece[i][j] = GridSquare::EMPTY;
+        switch (r) {
+            case 0: incomingPiece[1][1]=incomingPiece[2][1]=incomingPiece[1][2]=incomingPiece[2][2]=GridSquare::MOVING; break;
+            case 1: incomingPiece[1][0]=incomingPiece[1][1]=incomingPiece[1][2]=incomingPiece[2][2]=GridSquare::MOVING; break;
+            case 2: incomingPiece[1][2]=incomingPiece[2][0]=incomingPiece[2][1]=incomingPiece[2][2]=GridSquare::MOVING; break;
+            case 3: incomingPiece[0][1]=incomingPiece[1][1]=incomingPiece[2][1]=incomingPiece[3][1]=GridSquare::MOVING; break;
+            case 4: incomingPiece[1][0]=incomingPiece[1][1]=incomingPiece[1][2]=incomingPiece[2][1]=GridSquare::MOVING; break;
+            case 5: incomingPiece[1][1]=incomingPiece[2][1]=incomingPiece[2][2]=incomingPiece[3][2]=GridSquare::MOVING; break;
+            case 6: incomingPiece[1][2]=incomingPiece[2][2]=incomingPiece[2][1]=incomingPiece[3][1]=GridSquare::MOVING; break;
+        }
+    }
+
+    void ResolveFallingMovement() {
+        if (detection) {
+            for (int j = GRID_VERTICAL_SIZE - 2; j >= 0; j--) {
+                for (int i = 1; i < GRID_HORIZONTAL_SIZE - 1; i++) {
+                    if (grid[i][j] == GridSquare::MOVING) { grid[i][j] = GridSquare::FULL; detection = false; pieceActive = false; }
+                }
+            }
+        } else {
+            for (int j = GRID_VERTICAL_SIZE - 2; j >= 0; j--) {
+                for (int i = 1; i < GRID_HORIZONTAL_SIZE - 1; i++) {
+                    if (grid[i][j] == GridSquare::MOVING) { grid[i][j+1] = GridSquare::MOVING; grid[i][j] = GridSquare::EMPTY; }
+                }
+            }
+            piecePositionY++;
+        }
+    }
+
+    bool ResolveLateralMovement() {
+        int delta = (IsKeyDown(KEY_LEFT)) ? -1 : (IsKeyDown(KEY_RIGHT) ? 1 : 0);
+        if (delta == 0) return false;
+        bool collision = false;
+        for (int i = 1; i < GRID_HORIZONTAL_SIZE - 1; i++) {
+            for (int j = 0; j < GRID_VERTICAL_SIZE - 1; j++) {
+                if (grid[i][j] == GridSquare::MOVING) {
+                    if (i + delta <= 0 || i + delta >= GRID_HORIZONTAL_SIZE - 1 || grid[i + delta][j] == GridSquare::FULL) collision = true;
+                }
+            }
+        }
+        if (!collision) {
+            if (delta == -1) {
+                for (int j = 0; j < GRID_VERTICAL_SIZE; j++) 
+                    for (int i = 1; i < GRID_HORIZONTAL_SIZE - 1; i++) 
+                        if (grid[i][j] == GridSquare::MOVING) { grid[i-1][j] = GridSquare::MOVING; grid[i][j] = GridSquare::EMPTY; }
+            } else {
+                for (int j = 0; j < GRID_VERTICAL_SIZE; j++) 
+                    for (int i = GRID_HORIZONTAL_SIZE - 2; i >= 1; i--) 
+                        if (grid[i][j] == GridSquare::MOVING) { grid[i+1][j] = GridSquare::MOVING; grid[i][j] = GridSquare::EMPTY; }
+            }
+            piecePositionX += delta;
+        }
+        return collision;
+    }
+
+    void CheckDetection() {
+        for (int j = GRID_VERTICAL_SIZE - 2; j >= 0; j--) 
+            for (int i = 1; i < GRID_HORIZONTAL_SIZE - 1; i++) 
+                if (grid[i][j] == GridSquare::MOVING && (grid[i][j+1] == GridSquare::FULL || grid[i][j+1] == GridSquare::BLOCK)) detection = true;
+    }
+
+    void CheckCompletion() {
+        for (int j = GRID_VERTICAL_SIZE - 2; j >= 0; j--) {
+            int cnt = 0;
+            for (int i = 1; i < GRID_HORIZONTAL_SIZE - 1; i++) if (grid[i][j] == GridSquare::FULL) cnt++;
+            if (cnt == GRID_HORIZONTAL_SIZE - 2) {
+                lineToDelete = true;
+                for (int i = 1; i < GRID_HORIZONTAL_SIZE - 1; i++) grid[i][j] = GridSquare::FADING;
+            }
+        }
+    }
+
+    int DeleteCompleteLines() {
+        int del = 0;
+        for (int j = GRID_VERTICAL_SIZE - 2; j >= 0; j--) {
+            while (grid[1][j] == GridSquare::FADING) {
+                for (int i = 1; i < GRID_HORIZONTAL_SIZE - 1; i++) grid[i][j] = GridSquare::EMPTY;
+                for (int j2 = j - 1; j2 >= 0; j2--) {
+                    for (int i2 = 1; i2 < GRID_HORIZONTAL_SIZE - 1; i2++) {
+                        if (grid[i2][j2] == GridSquare::FULL) { grid[i2][j2+1] = GridSquare::FULL; grid[i2][j2] = GridSquare::EMPTY; }
+                    }
+                }
+                del++;
+            }
+        }
+        return del;
+    }
+
+    void UpdateLineFade() {
+        fadeLineCounter++;
+        fadingColor = (fadeLineCounter % 8 < 4) ? MAROON : GRAY;
+        if (fadeLineCounter >= FADING_TIME) { lines += DeleteCompleteLines(); fadeLineCounter = 0; lineToDelete = false; }
+    }
+
+    void CheckGameOver() {
+        for (int i = 1; i < GRID_HORIZONTAL_SIZE - 1; i++) if (grid[i][0] == GridSquare::FULL) gameOver = true;
+    }
+
+    void DrawGrid() {
+        int ox = screenWidth/2 - (GRID_HORIZONTAL_SIZE*SQUARE_SIZE/2) - 50;
+        int oy = 50;
+        for (int j = 0; j < GRID_VERTICAL_SIZE; j++) {
+            for (int i = 0; i < GRID_HORIZONTAL_SIZE; i++) {
+                Rectangle r = {(float)ox + i*SQUARE_SIZE, (float)oy + j*SQUARE_SIZE, (float)SQUARE_SIZE, (float)SQUARE_SIZE};
+                if (grid[i][j] == GridSquare::EMPTY) DrawRectangleLinesEx(r, 0.5f, LIGHTGRAY);
+                else {
+                    Color c = (grid[i][j] == GridSquare::MOVING) ? DARKGRAY : (grid[i][j] == GridSquare::BLOCK ? LIGHTGRAY : (grid[i][j] == GridSquare::FADING ? fadingColor : GRAY));
+                    DrawRectangleRec(r, c);
+                }
+            }
+        }
+    }
+
+    void DrawIncomingPiece() {
+        int sx = 550, sy = 100;
+        DrawText("INCOMING:", sx, sy - 30, 15, GRAY);
+        for (int i = 0; i < 4; i++) {
+            for (int j = 0; j < 4; j++) {
+                Rectangle r = {(float)sx + i*SQUARE_SIZE, (float)sy + j*SQUARE_SIZE, (float)SQUARE_SIZE, (float)SQUARE_SIZE};
+                if (incomingPiece[i][j] == GridSquare::MOVING) DrawRectangleRec(r, GRAY);
+                else DrawRectangleLinesEx(r, 0.5f, LIGHTGRAY);
+            }
+        }
+        DrawText(TextFormat("LINES: %04i", lines), sx, sy + 100, 15, DARKGRAY);
+    }
+};
+
+int main() {
+    TetrisGame game;
+    while (!game.ShouldClose()) { game.Update(); game.Draw(); }
+    return 0;
+}
